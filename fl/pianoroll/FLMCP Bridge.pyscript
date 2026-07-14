@@ -1,0 +1,146 @@
+"""FLMCP Bridge — piano roll side of the MCP bridge.
+
+Install into ...\\Image-Line\\FL Studio\\Settings\\Piano roll scripts\\ and run
+once per FL session from the piano roll: Tools > Scripting > FLMCP Bridge.
+After that the MCP server re-triggers it with Ctrl+Alt+Y ("run last script").
+
+Headless on purpose: no dialog, so a re-run never pops UI. Each run handles at
+most the pending "pianoroll"-targeted command file in the bridge dir, acting on
+the piano roll that is currently open (the controller script selects the right
+pattern/channel first).
+"""
+
+import json
+import os
+
+import flpianoroll as flp
+
+# Installer may replace this with an absolute path; fallback matches the server.
+BRIDGE_DIR = r"__FLMCP_BRIDGE_DIR__"
+if "__FLMCP" in BRIDGE_DIR:
+    BRIDGE_DIR = os.path.join(os.environ.get("LOCALAPPDATA", ""), "flmcp", "bridge")
+
+STATE_PATH = os.path.join(BRIDGE_DIR, "pr_state.json")
+
+
+def _last_processed_id():
+    try:
+        with open(STATE_PATH, "r") as fh:
+            return int(json.load(fh).get("last_id", 0))
+    except (OSError, ValueError):
+        return 0
+
+
+def _remember_id(cmd_id):
+    try:
+        with open(STATE_PATH, "w") as fh:
+            json.dump({"last_id": cmd_id}, fh)
+    except OSError:
+        pass
+
+
+def _pending_command():
+    """Oldest unprocessed cmd_<id>.json addressed to the piano roll script."""
+    last_id = _last_processed_id()
+    best = None
+    try:
+        names = os.listdir(BRIDGE_DIR)
+    except OSError:
+        return None
+    for name in names:
+        if not (name.startswith("cmd_") and name.endswith(".json")):
+            continue
+        path = os.path.join(BRIDGE_DIR, name)
+        try:
+            with open(path, "r") as fh:
+                cmd = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if cmd.get("target") != "pianoroll":
+            continue
+        cmd_id = cmd.get("id", 0)
+        if cmd_id <= last_id:  # idempotency guard against double keystrokes
+            continue
+        if best is None or cmd_id < best[0].get("id", 0):
+            best = (cmd, path)
+    return best
+
+
+def _dump_notes():
+    notes = []
+    for i in range(flp.score.noteCount):
+        n = flp.score.getNote(i)
+        notes.append(
+            {
+                "pitch": n.number,
+                "start_ticks": n.time,
+                "length_ticks": n.length,
+                "velocity": int(round(n.velocity * 127)),
+                "pan": n.pan,
+                "midi_channel": n.color,
+                "slide": bool(n.slide),
+                "muted": bool(n.muted),
+            }
+        )
+    return notes
+
+
+def _add_note(record):
+    n = flp.Note()
+    n.number = int(record["pitch"])
+    n.time = int(record["start_ticks"])
+    n.length = int(record["length_ticks"])
+    n.velocity = max(0.0, min(1.0, record.get("velocity", 100) / 127.0))
+    n.pan = max(0.0, min(1.0, record.get("pan", 0.5)))
+    n.color = int(record.get("midi_channel", 0))
+    n.slide = bool(record.get("slide", False))
+    n.muted = bool(record.get("muted", False))
+    flp.score.addNote(n)
+
+
+def _delete_all_notes():
+    for i in range(flp.score.noteCount - 1, -1, -1):
+        flp.score.deleteNote(i)
+
+
+def _execute(op, args):
+    if op == "read_notes":
+        return {"ppq": flp.score.PPQ, "notes": _dump_notes()}
+    if op == "write_notes":
+        if args.get("mode", "replace") == "replace":
+            _delete_all_notes()
+        for record in args.get("notes", []):
+            _add_note(record)
+        return {"ppq": flp.score.PPQ, "notes": _dump_notes()}
+    raise ValueError("unknown piano roll op: %s" % op)
+
+
+def _write_response(cmd_id, payload):
+    tmp = os.path.join(BRIDGE_DIR, "rsp_%d.json.tmp" % cmd_id)
+    final = os.path.join(BRIDGE_DIR, "rsp_%d.json" % cmd_id)
+    with open(tmp, "w") as fh:
+        json.dump(payload, fh)
+    os.rename(tmp, final)
+
+
+def _main():
+    pending = _pending_command()
+    if pending is None:
+        return  # armed with nothing queued (e.g. the first manual run) — fine
+    cmd, path = pending
+    cmd_id = cmd.get("id", 0)
+    _remember_id(cmd_id)
+    try:
+        data = _execute(cmd.get("op", ""), cmd.get("args") or {})
+        _write_response(cmd_id, {"id": cmd_id, "ok": True, "data": data})
+    except Exception as exc:
+        _write_response(
+            cmd_id, {"id": cmd_id, "ok": False, "error": "FL_ERROR", "detail": str(exc)}
+        )
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+_main()
