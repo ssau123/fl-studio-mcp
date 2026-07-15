@@ -1,8 +1,23 @@
 """JSON command/response file exchange with the FL-side scripts.
 
-Layout inside the bridge dir (default %LOCALAPPDATA%\\flmcp\\bridge):
+The two FL-side scripts have DISJOINT file sandboxes, so there are two bridge
+dirs, one per script:
+  * piano roll script: only "Piano roll scripts" is accessible — its bridge
+    dir is Settings\\Piano roll scripts\\flmcp-bridge
+    (override: FLMCP_BRIDGE_DIR env var);
+  * controller script: only its own script folder is accessible (open()
+    elsewhere raises SystemError) — its bridge dir is
+    Settings\\Hardware\\FLMCP (override: FLMCP_CONTROLLER_DIR env var).
+Installer and scripts must be stamped to match any override.
+
+Neither sandbox allows rename (and the pyscript can't remove). Consequences:
+  * FL-side scripts write rsp files directly (no tmp+rename), so
+    wait_response tolerates catching a partially written file and re-parses;
+  * the server deletes every cmd/rsp file — FL-side scripts only try to.
+
+Layout inside the bridge dir:
     cmd_<id>.json   written by the server (atomic tmp+rename), deleted by the
-                    FL-side script that handled it
+                    server after the response arrives (or by cleanup_stale)
     rsp_<id>.json   written by the FL-side script, deleted by the server
     counter.txt     monotonically increasing command id
     pr_state.json   piano roll script's last-processed id (owned by the script)
@@ -20,9 +35,23 @@ from .protocol import BridgeError, ErrorCode
 STALE_AGE_SECONDS = 600
 
 
+def _fl_settings_dir() -> Path:
+    docs = Path(os.environ.get("USERPROFILE") or Path.home()) / "Documents"
+    return docs / "Image-Line" / "FL Studio" / "Settings"
+
+
 def default_bridge_dir() -> Path:
-    root = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
-    return Path(root) / "flmcp" / "bridge"
+    override = os.environ.get("FLMCP_BRIDGE_DIR")
+    if override:
+        return Path(override)
+    return _fl_settings_dir() / "Piano roll scripts" / "flmcp-bridge"
+
+
+def default_controller_dir() -> Path:
+    override = os.environ.get("FLMCP_CONTROLLER_DIR")
+    if override:
+        return Path(override)
+    return _fl_settings_dir() / "Hardware" / "FLMCP"
 
 
 class FileLink:

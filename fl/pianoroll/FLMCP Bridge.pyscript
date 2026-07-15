@@ -16,18 +16,30 @@ import os
 import flpianoroll as flp
 
 # Installer may replace this with an absolute path; fallback matches the server.
+# Must stay inside FL's "Piano roll scripts" folder — the pyscript sandbox only
+# allows open()/listdir there (and rename/remove nowhere, hence direct writes).
 BRIDGE_DIR = r"__FLMCP_BRIDGE_DIR__"
 if "__FLMCP" in BRIDGE_DIR:
-    BRIDGE_DIR = os.path.join(os.environ.get("LOCALAPPDATA", ""), "flmcp", "bridge")
+    BRIDGE_DIR = os.path.join(
+        os.environ.get("USERPROFILE", ""),
+        "Documents", "Image-Line", "FL Studio", "Settings",
+        "Piano roll scripts", "flmcp-bridge",
+    )
 
 STATE_PATH = os.path.join(BRIDGE_DIR, "pr_state.json")
+
+# FL's embedded Python raises SystemError (not FileNotFoundError) when open()
+# fails inside a piano roll script, so every open is guarded against it.
+_IO_ERRORS = (OSError, ValueError, SystemError)
 
 
 def _last_processed_id():
     try:
+        if not os.path.exists(STATE_PATH):
+            return 0
         with open(STATE_PATH, "r") as fh:
             return int(json.load(fh).get("last_id", 0))
-    except (OSError, ValueError):
+    except _IO_ERRORS:
         return 0
 
 
@@ -35,7 +47,7 @@ def _remember_id(cmd_id):
     try:
         with open(STATE_PATH, "w") as fh:
             json.dump({"last_id": cmd_id}, fh)
-    except OSError:
+    except _IO_ERRORS:
         pass
 
 
@@ -45,7 +57,7 @@ def _pending_command():
     best = None
     try:
         names = os.listdir(BRIDGE_DIR)
-    except OSError:
+    except _IO_ERRORS:
         return None
     for name in names:
         if not (name.startswith("cmd_") and name.endswith(".json")):
@@ -54,7 +66,7 @@ def _pending_command():
         try:
             with open(path, "r") as fh:
                 cmd = json.load(fh)
-        except (OSError, ValueError):
+        except _IO_ERRORS:
             continue
         if cmd.get("target") != "pianoroll":
             continue
@@ -116,11 +128,11 @@ def _execute(op, args):
 
 
 def _write_response(cmd_id, payload):
-    tmp = os.path.join(BRIDGE_DIR, "rsp_%d.json.tmp" % cmd_id)
+    # Direct write: the sandbox blocks os.rename, so no tmp+rename here. The
+    # server tolerates catching a partially written file (it re-parses).
     final = os.path.join(BRIDGE_DIR, "rsp_%d.json" % cmd_id)
-    with open(tmp, "w") as fh:
+    with open(final, "w") as fh:
         json.dump(payload, fh)
-    os.rename(tmp, final)
 
 
 def _main():
@@ -139,7 +151,7 @@ def _main():
         )
     try:
         os.remove(path)
-    except OSError:
+    except _IO_ERRORS:
         pass
 
 

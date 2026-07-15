@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "fl-studio": {
+      "command": "C:\\Users\\Scott\\Documents\\Projects\\fl-studio-mcp\\.venv\\Scripts\\python.exe",
+      "args": ["-m", "server.main"],
+      "cwd": "C:\\Users\\Scott\\Documents\\Projects\\fl-studio-mcp"
+    }
+  }
+}

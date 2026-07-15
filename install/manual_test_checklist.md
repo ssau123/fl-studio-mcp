@@ -39,7 +39,7 @@ throwaway project. All tool calls happen from the MCP client (Claude Code:
 
 ## M6 — Robustness
 
-- [ ] Kill the MCP server mid-write, restart it: next tool call works; no stale-file errors; `%LOCALAPPDATA%\flmcp\bridge` doesn't accumulate junk (>10 min old files get swept at startup).
+- [ ] Kill the MCP server mid-write, restart it: next tool call works; no stale-file errors; the bridge dir (`Documents\Image-Line\FL Studio\Settings\Piano roll scripts\flmcp-bridge`) doesn't accumulate junk (>10 min old files get swept at startup; the FL-side scripts can't delete files, so the server owns all cleanup).
 - [ ] Fresh clone → `install\install.ps1` → checklist M1 passes end-to-end.
 
 ## Acceptance (end of v1)

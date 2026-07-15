@@ -4,10 +4,14 @@ MCP server that lets Claude work with FL Studio: read and write piano roll
 notes, control the transport, and play MIDI into the channel rack live.
 
 FL Studio's Python API has no network access, so the bridge is:
-**loopMIDI virtual ports** for signaling + live notes, **JSON files** in
-`%LOCALAPPDATA%\flmcp\bridge` for structured data, and two FL-side scripts —
+**loopMIDI virtual ports** for signaling + live notes, **JSON files** for
+structured data, and two FL-side scripts —
 a MIDI controller script (transport/state/selection) and a piano roll script
-(note read/write, re-triggered via Ctrl+Alt+Y). Full design: [PLAN.md](PLAN.md).
+(note read/write, re-triggered via Ctrl+Alt+Y). The two scripts' file
+sandboxes are disjoint, so each has its own command directory:
+`Settings\Hardware\FLMCP` for the controller script and
+`Settings\Piano roll scripts\flmcp-bridge` for the piano roll script (each is
+the only location that script can touch). Full design: [PLAN.md](PLAN.md).
 
 ## Requirements
 

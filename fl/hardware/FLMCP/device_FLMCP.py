@@ -28,10 +28,18 @@ import transport
 import ui
 
 # Installer may replace this with an absolute path; the fallback matches the
-# server's default (%LOCALAPPDATA%\flmcp\bridge).
-BRIDGE_DIR = r"__FLMCP_BRIDGE_DIR__"
+# server's default. Controller scripts are sandboxed to their own folder under
+# Settings\Hardware (open() elsewhere raises SystemError — even in the piano
+# roll scripts folder), so the controller bridge dir is this script's own
+# Hardware\FLMCP folder. The piano roll script has the opposite whitelist and
+# keeps its own bridge dir under "Piano roll scripts".
+BRIDGE_DIR = r"__FLMCP_CONTROLLER_DIR__"
 if "__FLMCP" in BRIDGE_DIR:
-    BRIDGE_DIR = os.path.join(os.environ.get("LOCALAPPDATA", ""), "flmcp", "bridge")
+    BRIDGE_DIR = os.path.join(
+        os.environ.get("USERPROFILE", ""),
+        "Documents", "Image-Line", "FL Studio", "Settings",
+        "Hardware", "FLMCP",
+    )
 
 CC_DOORBELL = 110
 CC_ACK_ACCEPT = 111
@@ -100,9 +108,12 @@ def _send_cc(cc, value):
 # ---------------------------------------------------------------- commands --
 
 def _process_pending_commands():
+    # Sandbox violations raise SystemError, not OSError, so every except here
+    # must be broad: an uncaught exception in OnIdle logs a traceback every
+    # poll (10x/second) and the offending file is never consumed.
     try:
         names = os.listdir(BRIDGE_DIR)
-    except OSError:
+    except Exception:
         return
     for name in sorted(names):
         if not (name.startswith("cmd_") and name.endswith(".json")):
@@ -111,8 +122,8 @@ def _process_pending_commands():
         try:
             with open(path, "r") as fh:
                 cmd = json.load(fh)
-        except (OSError, ValueError):
-            continue  # mid-rename or corrupt; next pass gets it
+        except Exception:
+            continue  # mid-rename, corrupt, or sandbox-blocked; next pass gets it
         if cmd.get("target") != "controller":
             continue
         cmd_id = cmd.get("id")
@@ -136,16 +147,16 @@ def _process_pending_commands():
             _send_cc(CC_ACK_ERROR, 1)
         try:
             os.remove(path)
-        except OSError:
-            pass
+        except Exception:
+            pass  # best effort; the server deletes cmd files it gets answers to
 
 
 def _write_response(cmd_id, payload):
-    tmp = os.path.join(BRIDGE_DIR, "rsp_%d.json.tmp" % cmd_id)
+    # No tmp+rename: os.rename may be sandbox-blocked. The server's
+    # wait_response re-parses on a partial read, so a direct write is safe.
     final = os.path.join(BRIDGE_DIR, "rsp_%d.json" % cmd_id)
-    with open(tmp, "w") as fh:
+    with open(final, "w") as fh:
         json.dump(payload, fh)
-    os.rename(tmp, final)
 
 
 class CommandError(Exception):
@@ -224,10 +235,14 @@ def _list_channels():
 
 
 def _select_pattern(pattern):
-    if pattern < 1 or pattern > patterns.patternCount():
+    # patternCount() only counts patterns with content/names, so it reports 0
+    # in a fresh project even though pattern 1 exists and is selected. Accept
+    # anything up to the count or the current selection, whichever is higher.
+    highest = max(patterns.patternCount(), patterns.patternNumber())
+    if pattern < 1 or pattern > highest:
         raise CommandError(
             "PATTERN_NOT_FOUND",
-            "pattern %s out of range 1..%d" % (pattern, patterns.patternCount()),
+            "pattern %s out of range 1..%d" % (pattern, highest),
         )
     patterns.jumpToPattern(pattern)
     return {"selected_pattern": patterns.patternNumber()}

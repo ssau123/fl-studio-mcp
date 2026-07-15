@@ -14,25 +14,32 @@ if (-not (Test-Path $flSettings)) {
 }
 
 # 2. Create the bridge + snapshot directories
-$bridgeDir = Join-Path $env:LOCALAPPDATA "flmcp\bridge"
+# Two bridge dirs — the FL-side sandboxes are disjoint: the piano roll script
+# can only touch "Piano roll scripts", the controller script can only touch
+# its own folder under "Hardware".
+$bridgeDir = Join-Path $flSettings "Piano roll scripts\flmcp-bridge"
 New-Item -ItemType Directory -Force $bridgeDir | Out-Null
 New-Item -ItemType Directory -Force (Join-Path $env:LOCALAPPDATA "flmcp\snapshots") | Out-Null
 Write-Host "[ok] Bridge dir: $bridgeDir"
 
-# 3. Copy the controller script, stamping in the bridge dir
+# FL rejects scripts with a UTF-8 BOM (and PS 5.1's Get-Content/Set-Content
+# mis-handle UTF-8 without one), so read/write via .NET with BOM-less UTF-8.
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+# 3. Copy the controller script, stamping in its own dir as its bridge dir
 $hwDir = Join-Path $flSettings "Hardware\FLMCP"
 New-Item -ItemType Directory -Force $hwDir | Out-Null
-$controller = Get-Content (Join-Path $repo "fl\hardware\FLMCP\device_FLMCP.py") -Raw
-$controller = $controller.Replace("__FLMCP_BRIDGE_DIR__", $bridgeDir)
-Set-Content -Path (Join-Path $hwDir "device_FLMCP.py") -Value $controller -Encoding utf8
+$controller = [System.IO.File]::ReadAllText((Join-Path $repo "fl\hardware\FLMCP\device_FLMCP.py"), [System.Text.Encoding]::UTF8)
+$controller = $controller.Replace("__FLMCP_CONTROLLER_DIR__", $hwDir)
+[System.IO.File]::WriteAllText((Join-Path $hwDir "device_FLMCP.py"), $controller, $utf8NoBom)
 Write-Host "[ok] Controller script -> $hwDir\device_FLMCP.py"
 
 # 4. Copy the piano roll script, stamping in the bridge dir
 $prDir = Join-Path $flSettings "Piano roll scripts"
 New-Item -ItemType Directory -Force $prDir | Out-Null
-$prScript = Get-Content (Join-Path $repo "fl\pianoroll\FLMCP Bridge.pyscript") -Raw
+$prScript = [System.IO.File]::ReadAllText((Join-Path $repo "fl\pianoroll\FLMCP Bridge.pyscript"), [System.Text.Encoding]::UTF8)
 $prScript = $prScript.Replace("__FLMCP_BRIDGE_DIR__", $bridgeDir)
-Set-Content -Path (Join-Path $prDir "FLMCP Bridge.pyscript") -Value $prScript -Encoding utf8
+[System.IO.File]::WriteAllText((Join-Path $prDir "FLMCP Bridge.pyscript"), $prScript, $utf8NoBom)
 Write-Host "[ok] Piano roll script -> $prDir\FLMCP Bridge.pyscript"
 
 # 5. Check loopMIDI

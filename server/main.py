@@ -12,7 +12,7 @@ from typing import Literal, Optional, Union
 from fastmcp import FastMCP
 
 from .bridge import trigger
-from .bridge.file_link import FileLink, unwrap
+from .bridge.file_link import FileLink, default_controller_dir, unwrap
 from .bridge.midi_link import MidiLink, ports_available
 from .bridge.protocol import (
     BridgeError,
@@ -44,8 +44,11 @@ class Bridge:
     """Owns the MIDI link, file link, and snapshot store; serializes all FL ops."""
 
     def __init__(self) -> None:
-        self.files = FileLink()
+        # Two dirs because the FL-side sandboxes are disjoint (see file_link).
+        self.files = FileLink()  # piano roll script's dir
+        self.ctrl_files = FileLink(default_controller_dir())  # controller script's dir
         self.files.cleanup_stale()
+        self.ctrl_files.cleanup_stale()
         self.snapshots = SnapshotStore()
         self.lock = threading.Lock()
         self._midi: Optional[MidiLink] = None
@@ -60,12 +63,12 @@ class Bridge:
     # -- controller commands -------------------------------------------------
 
     def controller(self, op: str, args: Optional[dict] = None, timeout: float = CONTROLLER_TIMEOUT) -> dict:
-        cmd_id = self.files.send("controller", op, args)
+        cmd_id = self.ctrl_files.send("controller", op, args)
         self.midi.doorbell(cmd_id)
         try:
-            response = self.files.wait_response(cmd_id, timeout)
+            response = self.ctrl_files.wait_response(cmd_id, timeout)
         except TimeoutError:
-            self.files.cancel(cmd_id)
+            self.ctrl_files.cancel(cmd_id)
             raise BridgeError(
                 ErrorCode.FL_NOT_RESPONDING,
                 "FL Studio didn't answer. Check that FL is running and 'FLMCP' is "
@@ -78,20 +81,27 @@ class Bridge:
 
     def piano_roll(self, pattern: int, channel: int, op: str, args: Optional[dict] = None) -> dict:
         """Full trigger sequence from PLAN.md section 2.4."""
-        self.controller("select_target", {"pattern": pattern, "channel": channel})
-        cmd_id = self.files.send("pianoroll", op, args)
+        # Captured before select_target: its ui.showWindow un-minimizes FL, and
+        # the trigger steals focus — put both back the way the user had them.
+        window_state = trigger.capture_fl_state()
+        trigger.restore_fl_window(window_state)  # no-op unless FL is minimized
+        try:
+            self.controller("select_target", {"pattern": pattern, "channel": channel})
+            cmd_id = self.files.send("pianoroll", op, args)
 
-        for attempt in (1, 2):
-            triggered = trigger.trigger_piano_roll_script()
-            if not triggered and attempt == 1:
-                continue  # window focus failed; one more try before giving up
-            try:
-                response = self.files.wait_response(cmd_id, PIANO_ROLL_TIMEOUT)
-                self.pr_script_armed = True
-                return unwrap(response)
-            except TimeoutError:
-                if attempt == 2:
-                    break
+            for attempt in (1, 2):
+                triggered = trigger.trigger_piano_roll_script()
+                if not triggered and attempt == 1:
+                    continue  # window focus failed; one more try before giving up
+                try:
+                    response = self.files.wait_response(cmd_id, PIANO_ROLL_TIMEOUT)
+                    self.pr_script_armed = True
+                    return unwrap(response)
+                except TimeoutError:
+                    if attempt == 2:
+                        break
+        finally:
+            trigger.restore_fl_state(window_state)
         # Leave the command file queued: a manual Ctrl+Alt+Y still completes it.
         code = ErrorCode.PR_TRIGGER_TIMEOUT if self.pr_script_armed is True else ErrorCode.PR_SCRIPT_NOT_ARMED
         raise BridgeError(code, "Piano roll script didn't respond. " + trigger.MANUAL_FALLBACK_HINT)
@@ -172,9 +182,20 @@ def ping() -> dict:
     with bridge.lock:
         result["controller_alive"] = bridge.midi.ping()
         if result["controller_alive"]:
-            data = bridge.controller("ping")
-            result["fl_version"] = data.get("fl_version")
-            result["ppq"] = data.get("ppq")
+            try:
+                data = bridge.controller("ping")
+            except BridgeError as exc:
+                result["file_channel_ok"] = False
+                result["hint"] = (
+                    "MIDI echo works but the file command channel timed out: "
+                    f"{exc}. The controller script may be outdated or its "
+                    "bridge dir unreadable — rerun install/install.ps1 and "
+                    "reload the FLMCP script in FL's Script output window."
+                )
+            else:
+                result["file_channel_ok"] = True
+                result["fl_version"] = data.get("fl_version")
+                result["ppq"] = data.get("ppq")
         else:
             result["hint"] = (
                 "Ports exist but FL didn't echo. Start FL Studio and enable "
